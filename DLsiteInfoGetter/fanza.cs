@@ -9,6 +9,7 @@
 
 using AngleSharp.Html.Parser;
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -198,12 +199,14 @@ namespace DLsiteInfoGetter
 		private static string[] ExtractRowNames(AngleSharp.Html.Dom.IHtmlDocument doc, string label)
 		{
 			var elements = doc.QuerySelectorAll("dt.informationList__ttl:contains('" + label + "') + dd a");
-			string[] names = new string[elements.Length];
-			for (int i = 0; i < elements.Length; i++)
+			// ※IHtmlCollectionのインデクサ・LengthはAngleSharpのバージョン間でシグネチャが変わるため、
+			//   互換性のあるforeach(IEnumerable)経由で列挙する（1.0系ビルド→1.5系実行でも動作する）
+			List<string> names = new List<string>();
+			foreach (var element in elements)
 			{
-				names[i] = elements[i].TextContent.Trim();
+				names.Add(element.TextContent.Trim());
 			}
-			return names;
+			return names.ToArray();
 		}
 		#endregion
 	}
