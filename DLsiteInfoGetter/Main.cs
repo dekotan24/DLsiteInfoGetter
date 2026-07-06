@@ -1,8 +1,8 @@
-﻿//
+//
 // DLsiteInfoGetter：DLsiteから情報を取得するライブラリ
 //
 // 作者：小倉照孤（Ogura Deko）
-// バージョン：Ver.1.2
+// バージョン：Ver.1.4
 // メール：apps★fanet.work
 // Webサイト：https://fanet.work （日本限定）
 //
@@ -10,20 +10,23 @@
 // Ver.1.1：-
 // Ver.1.2：値の返却方法の変更
 // Ver.1.3：販売日、シナリオ、イラスト、声優、ジャンルに対応
+// Ver.1.4：情報取得をHTMLスクレイピングからproduct.json APIに移行（AI生成作品(aix)などの新レイアウト作品に対応）
 //
 
-
-using AngleSharp.Html.Parser;
 using System;
+using System.IO;
 using System.Net;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Text;
 using System.Text.RegularExpressions;
 
 namespace DLsiteInfoGetter
 {
+
 	public class DLsiteInfo
 	{
-		// プロパティ
+		#region プロパティ
 		/// <summary>
 		/// 作品ID
 		/// </summary>
@@ -64,8 +67,9 @@ namespace DLsiteInfoGetter
 		/// ジャンル
 		/// </summary>
 		public string[] Genre { get; private set; }
+		#endregion
 
-		// コンストラクタ
+		#region メソッド
 		/// <summary>
 		/// 検索結果を返却します。
 		/// </summary>
@@ -91,17 +95,18 @@ namespace DLsiteInfoGetter
 			Genre = genre;
 		}
 
-		// 作品情報を取得するメソッド
 		/// <summary>
-		/// 作品情報を取得するメソッド
+		/// 作品情報を取得する
 		/// </summary>
-		/// <param name="URL_or_ID">DLsiteのURLもしくは作品ID</param>
+		/// <param name="target">DLsiteのURLもしくは作品ID</param>
 		/// <returns>検索結果</returns>
 		/// <exception cref="ArgumentException"></exception>
-		public static DLsiteInfo GetInfo(string URL_or_ID)
+		public static DLsiteInfo GetInfo(string target)
 		{
+
+			ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
 			// 入力されたテキストを作品ID形式に整形する
-			string productId = TextAnalyze(URL_or_ID);
+			string productId = TextAnalyze(target);
 
 			if (string.IsNullOrEmpty(productId))
 			{
@@ -111,80 +116,58 @@ namespace DLsiteInfoGetter
 			// 作品種別を判定する
 			string productType = productId.Substring(0, 2);
 
-			// 作品情報を取得するURLを構築する
-			string url = "https://www.dlsite.com/" + (productType == "RJ" ? "maniax" : "pro") + "/work/=/product_id/" + productId + ".html";
+			// 作品情報を取得するURLを構築する（product.json APIはmaniax/pro/aix等の全サイトの作品を返す）
+			string url = "https://www.dlsite.com/maniax/api/=/product.json?workno=" + productId;
 
 			// 作品情報を取得する
 			using (WebClient wc = new WebClient())
 			{
 				wc.Encoding = Encoding.UTF8;
-				string html = wc.DownloadString(url);
+				wc.Headers.Add(HttpRequestHeader.UserAgent, "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+				string json = wc.DownloadString(url);
 
-				// HTMLからタイトル、サークル名、画像URLを抽出する
-				var parser = new HtmlParser();
-				var doc = parser.ParseDocument(html);
-
-				// 作品名
-				var titleElement = doc.QuerySelector("#work_name");
-
-				// サークル名
-				var circleElement = doc.QuerySelector("span.maker_name > a:nth-child(1)");
-
-				// サムネ画像
-				var imageElement = doc.QuerySelector("meta[property='og:image']");
-
-				// 販売日
-				var sellDateElement = doc.QuerySelector("tr > th:contains('販売日') + td > a");
-
-				// シナリオ
-				var scElements = doc.QuerySelectorAll("tr > th:contains('シナリオ') + td > a");
-
-				// イラスト
-				var ilElements = doc.QuerySelectorAll("tr > th:contains('イラスト') + td > a");
-
-				// 声優
-				var vaElements = doc.QuerySelectorAll("tr > th:contains('声優') + td > a");
-
-				// ジャンル
-				var genreElements = doc.QuerySelectorAll("tr > th:contains('ジャンル') + td > a");
+				// JSONをパースする（存在しない作品IDの場合は空配列が返る）
+				ProductJson[] products;
+				try
+				{
+					products = DeserializeJson(json);
+				}
+				catch (SerializationException ex)
+				{
+					throw new ArgumentException("作品情報の解析に失敗しました。作品ID: " + productId, ex);
+				}
+				if (products == null || products.Length == 0)
+				{
+					throw new ArgumentException("作品情報が見つかりませんでした。作品ID: " + productId);
+				}
+				ProductJson product = products[0];
 
 				/* 値確定 */
-				string title = titleElement.TextContent;
-				string circle = circleElement.TextContent;
-				string imageUrl = imageElement.GetAttribute("content");
-				DateTime sellDate = Convert.ToDateTime(sellDateElement.TextContent);
-				// 取得した要素のテキスト部分をstring[]配列に格納する（シナリオ）
-				string[] scenarioArray = new string[scElements.Length];
-				int i = 0;
-				foreach (var element in scElements)
+				string title = product.WorkName ?? string.Empty;
+				string circle = product.MakerName ?? string.Empty;
+
+				// 画像URL（プロトコル相対形式「//img.dlsite.jp/...」で返るためhttpsを補完する）
+				string imageUrl = product.ImageMain != null ? product.ImageMain.Url : null;
+				if (!string.IsNullOrEmpty(imageUrl) && imageUrl.StartsWith("//"))
 				{
-					scenarioArray[i] = element.TextContent;
-					i++;
+					imageUrl = "https:" + imageUrl;
 				}
-				// 取得した要素のテキスト部分をstring[]配列に格納する（イラスト）
-				string[] illustArray = new string[ilElements.Length];
-				i = 0;
-				foreach (var element in ilElements)
+				imageUrl = imageUrl ?? string.Empty;
+
+				// 販売日（例：「2026-06-03 00:00:00」。取得できない場合は現在日時とする）
+				DateTime sellDate;
+				if (!DateTime.TryParse(product.RegistDate, out sellDate))
 				{
-					illustArray[i] = element.TextContent;
-					i++;
+					sellDate = DateTime.Now;
 				}
-				// 取得した要素のテキスト部分をstring[]配列に格納する（声優）
-				string[] voiceActor = new string[vaElements.Length];
-				i = 0;
-				foreach (var element in vaElements)
-				{
-					voiceActor[i] = element.TextContent;
-					i++;
-				}
-				// 取得した要素のテキスト部分をstring[]配列に格納する（ジャンル）
-				string[] genreArray = new string[genreElements.Length];
-				i = 0;
-				foreach (var element in genreElements)
-				{
-					genreArray[i] = element.TextContent;
-					i++;
-				}
+
+				// シナリオ・イラスト・声優（声優なし作品などではキー自体が存在しない）
+				string[] scenarioArray = ExtractNames(product.Creaters != null ? product.Creaters.ScenarioBy : null);
+				string[] illustArray = ExtractNames(product.Creaters != null ? product.Creaters.IllustBy : null);
+				string[] voiceActor = ExtractNames(product.Creaters != null ? product.Creaters.VoiceBy : null);
+
+				// ジャンル
+				string[] genreArray = ExtractNames(product.Genres);
 
 				// 作品情報のインスタンスを返す
 				return new DLsiteInfo(productId, title, circle, productType, imageUrl, sellDate, scenarioArray, illustArray, voiceActor, genreArray);
@@ -192,10 +175,10 @@ namespace DLsiteInfoGetter
 		}
 
 		/// <summary>
-		/// 入力されたテキストを作品ID形式に整形するメソッド
+		/// 入力されたテキストを作品ID形式に整形する
 		/// </summary>
 		/// <param name="rawText">DLsiteのURLもしくは作品ID</param>
-		/// <returns></returns>
+		/// <returns>抽出した作品ID</returns>
 		private static string TextAnalyze(string rawText)
 		{
 			string upperText = rawText.ToUpper();
@@ -212,5 +195,85 @@ namespace DLsiteInfoGetter
 
 			return productId;
 		}
+
+		/// <summary>
+		/// product.jsonのレスポンスをパースする
+		/// </summary>
+		/// <param name="json">JSON文字列</param>
+		/// <returns>作品情報の配列</returns>
+		private static ProductJson[] DeserializeJson(string json)
+		{
+			var serializer = new DataContractJsonSerializer(typeof(ProductJson[]));
+			using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(json)))
+			{
+				return (ProductJson[])serializer.ReadObject(ms);
+			}
+		}
+
+		/// <summary>
+		/// name要素の配列からnameのみを抽出する
+		/// </summary>
+		/// <param name="items">name要素の配列</param>
+		/// <returns>nameの配列（引数がnullの場合は空配列）</returns>
+		private static string[] ExtractNames(NameJson[] items)
+		{
+			if (items == null)
+			{
+				return new string[0];
+			}
+			string[] names = new string[items.Length];
+			for (int i = 0; i < items.Length; i++)
+			{
+				names[i] = items[i].Name ?? string.Empty;
+			}
+			return names;
+		}
+		#endregion
+
+		#region JSON定義
+		[DataContract]
+		private class ProductJson
+		{
+			[DataMember(Name = "workno")]
+			public string Workno { get; set; }
+			[DataMember(Name = "work_name")]
+			public string WorkName { get; set; }
+			[DataMember(Name = "maker_name")]
+			public string MakerName { get; set; }
+			[DataMember(Name = "regist_date")]
+			public string RegistDate { get; set; }
+			[DataMember(Name = "image_main")]
+			public ImageJson ImageMain { get; set; }
+			[DataMember(Name = "creaters")]
+			public CreatersJson Creaters { get; set; }
+			[DataMember(Name = "genres")]
+			public NameJson[] Genres { get; set; }
+		}
+
+		[DataContract]
+		private class ImageJson
+		{
+			[DataMember(Name = "url")]
+			public string Url { get; set; }
+		}
+
+		[DataContract]
+		private class CreatersJson
+		{
+			[DataMember(Name = "scenario_by")]
+			public NameJson[] ScenarioBy { get; set; }
+			[DataMember(Name = "illust_by")]
+			public NameJson[] IllustBy { get; set; }
+			[DataMember(Name = "voice_by")]
+			public NameJson[] VoiceBy { get; set; }
+		}
+
+		[DataContract]
+		private class NameJson
+		{
+			[DataMember(Name = "name")]
+			public string Name { get; set; }
+		}
+		#endregion
 	}
 }

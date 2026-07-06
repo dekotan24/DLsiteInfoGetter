@@ -1,0 +1,210 @@
+//
+// FanzaInfo：FANZA同人から情報を取得するクラス
+//
+// 対応する作品ID形式：d_123456（FANZA同人のcid）
+// 対応するURL形式：https://www.dmm.co.jp/dc/doujin/-/detail/=/cid=d_123456/
+//
+// ※年齢確認はCookie「age_check_done=1」で回避する
+//
+
+using AngleSharp.Html.Parser;
+using System;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace DLsiteInfoGetter
+{
+	public class FanzaInfo
+	{
+		#region プロパティ
+		/// <summary>
+		/// 作品ID
+		/// </summary>
+		public string ProductId { get; private set; }
+		/// <summary>
+		/// 作品名
+		/// </summary>
+		public string Title { get; private set; }
+		/// <summary>
+		/// サークル名
+		/// </summary>
+		public string Circle { get; private set; }
+		/// <summary>
+		/// 作品種別
+		/// </summary>
+		public string ProductType { get; private set; }
+		/// <summary>
+		/// 作品画像のURL
+		/// </summary>
+		public string ImageUrl { get; private set; }
+		/// <summary>
+		/// 販売日（配信開始日）
+		/// </summary>
+		public DateTime SellDate { get; private set; }
+		/// <summary>
+		/// シナリオ
+		/// </summary>
+		public string[] ScenarioWriter { get; private set; }
+		/// <summary>
+		/// イラスト
+		/// </summary>
+		public string[] Illustrator { get; private set; }
+		/// <summary>
+		/// 声優
+		/// </summary>
+		public string[] VoiceActor { get; private set; }
+		/// <summary>
+		/// ジャンル
+		/// </summary>
+		public string[] Genre { get; private set; }
+		#endregion
+
+		#region メソッド
+		/// <summary>
+		/// 検索結果を返却します。
+		/// </summary>
+		/// <param name="productId">作品ID</param>
+		/// <param name="title">作品名</param>
+		/// <param name="circle">サークル名</param>
+		/// <param name="productType">作品種別</param>
+		/// <param name="imageUrl">作品画像のURL</param>
+		/// <param name="sellDate">販売日</param>
+		/// <param name="voiceActor">声優</param>
+		/// <param name="genre">ジャンル</param>
+		private FanzaInfo(string productId, string title, string circle, string productType, string imageUrl, DateTime sellDate, string[] scenarioWriter, string[] illustrator, string[] voiceActor, string[] genre)
+		{
+			ProductId = productId;
+			Title = title;
+			Circle = circle;
+			ProductType = productType;
+			ImageUrl = imageUrl;
+			SellDate = sellDate;
+			ScenarioWriter = scenarioWriter;
+			Illustrator = illustrator;
+			VoiceActor = voiceActor;
+			Genre = genre;
+		}
+
+		/// <summary>
+		/// 作品情報を取得する
+		/// </summary>
+		/// <param name="target">FANZAのURLもしくは作品ID（d_123456形式）</param>
+		/// <returns>検索結果</returns>
+		/// <exception cref="ArgumentException"></exception>
+		public static FanzaInfo GetInfo(string target)
+		{
+			ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+			// 入力されたテキストを作品ID形式に整形する
+			string productId = TextAnalyze(target);
+
+			if (string.IsNullOrEmpty(productId))
+			{
+				throw new ArgumentException("入力されたテキストが作品ID形式ではありません。");
+			}
+
+			// 作品情報を取得するURLを構築する
+			string url = "https://www.dmm.co.jp/dc/doujin/-/detail/=/cid=" + productId + "/";
+
+			// 作品情報を取得する
+			string html;
+			using (WebClient wc = new WebClient())
+			{
+				wc.Encoding = Encoding.UTF8;
+				wc.Headers.Add(HttpRequestHeader.UserAgent, "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+				// 年齢確認を回避する
+				wc.Headers.Add(HttpRequestHeader.Cookie, "age_check_done=1");
+				try
+				{
+					html = wc.DownloadString(url);
+				}
+				catch (WebException ex)
+				{
+					throw new ArgumentException("作品情報が見つかりませんでした。作品ID: " + productId, ex);
+				}
+			}
+
+			// HTMLから作品情報を抽出する
+			var parser = new HtmlParser();
+			var doc = parser.ParseDocument(html);
+
+			// サークル名
+			var circleElement = doc.QuerySelector(".m-circleName a");
+			string circle = circleElement != null ? circleElement.TextContent.Trim() : string.Empty;
+
+			// 作品名（<title>タイトル(サークル名)｜FANZA同人</title> から抽出する）
+			string title = doc.Title ?? string.Empty;
+			int sepIndex = title.IndexOf("｜FANZA");
+			if (sepIndex >= 0)
+			{
+				title = title.Substring(0, sepIndex);
+			}
+			title = title.Trim();
+			// 末尾の「(サークル名)」を除去する
+			if (circle.Length > 0 && title.EndsWith("(" + circle + ")"))
+			{
+				title = title.Substring(0, title.Length - circle.Length - 2).Trim();
+			}
+
+			// サムネ画像
+			var imageElement = doc.QuerySelector("meta[property='og:image']");
+			string imageUrl = imageElement != null ? (imageElement.GetAttribute("content") ?? string.Empty) : string.Empty;
+			if (imageUrl.StartsWith("//"))
+			{
+				imageUrl = "https:" + imageUrl;
+			}
+
+			// 販売日（配信開始日。例：「2026/04/18 00:00」。取得できない場合は現在日時とする）
+			var sellDateElement = doc.QuerySelector("dt.informationList__ttl:contains('配信開始日') + dd");
+			DateTime sellDate;
+			if (sellDateElement == null || !DateTime.TryParse(sellDateElement.TextContent.Trim(), out sellDate))
+			{
+				sellDate = DateTime.Now;
+			}
+
+			// シナリオ・イラスト・声優・ジャンル（informationListのdt/dd構造から抽出する）
+			string[] scenarioArray = ExtractRowNames(doc, "シナリオ");
+			string[] illustArray = ExtractRowNames(doc, "イラスト");
+			string[] voiceActor = ExtractRowNames(doc, "声優");
+			string[] genreArray = ExtractRowNames(doc, "ジャンル");
+
+			// 作品情報のインスタンスを返す
+			return new FanzaInfo(productId, title, circle, "d_", imageUrl, sellDate, scenarioArray, illustArray, voiceActor, genreArray);
+		}
+
+		/// <summary>
+		/// 入力されたテキストを作品ID形式に整形する
+		/// </summary>
+		/// <param name="rawText">FANZAのURLもしくは作品ID</param>
+		/// <returns>抽出した作品ID（d_123456形式・小文字）</returns>
+		private static string TextAnalyze(string rawText)
+		{
+			// URLもしくはテキストからd_+数字の作品IDを抽出する（cidは小文字で扱う）
+			Match match = Regex.Match(rawText, @"d_(\d+)", RegexOptions.IgnoreCase);
+			if (!match.Success)
+			{
+				return string.Empty;
+			}
+
+			return "d_" + match.Groups[1].Value;
+		}
+
+		/// <summary>
+		/// 作品情報テーブルから指定ラベル行のリンクテキストを抽出する
+		/// </summary>
+		/// <param name="doc">パース済みHTMLドキュメント</param>
+		/// <param name="label">行ラベル（声優・シナリオなど）</param>
+		/// <returns>抽出したテキストの配列（行が存在しない場合は空配列）</returns>
+		private static string[] ExtractRowNames(AngleSharp.Html.Dom.IHtmlDocument doc, string label)
+		{
+			var elements = doc.QuerySelectorAll("dt.informationList__ttl:contains('" + label + "') + dd a");
+			string[] names = new string[elements.Length];
+			for (int i = 0; i < elements.Length; i++)
+			{
+				names[i] = elements[i].TextContent.Trim();
+			}
+			return names;
+		}
+		#endregion
+	}
+}
