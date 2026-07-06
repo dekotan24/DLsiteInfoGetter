@@ -11,6 +11,7 @@
 // Ver.1.2：値の返却方法の変更
 // Ver.1.3：販売日、シナリオ、イラスト、声優、ジャンルに対応
 // Ver.1.4：情報取得をHTMLスクレイピングからproduct.json APIに移行（AI生成作品(aix)などの新レイアウト作品に対応）
+// Ver.1.4.1：販売日の取得成否を示すHasSellDateプロパティを追加
 //
 
 using System;
@@ -52,6 +53,10 @@ namespace DLsiteInfoGetter
 		/// </summary>
 		public DateTime SellDate { get; private set; }
 		/// <summary>
+		/// 販売日が取得できたかどうか（falseの場合、SellDateには現在日時が入っている）
+		/// </summary>
+		public bool HasSellDate { get; private set; }
+		/// <summary>
 		/// シナリオ
 		/// </summary>
 		public string[] ScenarioWriter { get; private set; }
@@ -81,7 +86,7 @@ namespace DLsiteInfoGetter
 		/// <param name="voiceActor">声優</param>
 		/// <param name="sellDate">販売日</param>
 		/// <param name="genre">ジャンル</param>
-		private DLsiteInfo(string productId, string title, string circle, string productType, string imageUrl, DateTime sellDate, string[] scenarioWriter, string[] illustrator, string[] voiceActor, string[] genre)
+		private DLsiteInfo(string productId, string title, string circle, string productType, string imageUrl, DateTime sellDate, bool hasSellDate, string[] scenarioWriter, string[] illustrator, string[] voiceActor, string[] genre)
 		{
 			ProductId = productId;
 			Title = title;
@@ -89,6 +94,7 @@ namespace DLsiteInfoGetter
 			ProductType = productType;
 			ImageUrl = imageUrl;
 			SellDate = sellDate;
+			HasSellDate = hasSellDate;
 			ScenarioWriter = scenarioWriter;
 			Illustrator = illustrator;
 			VoiceActor = voiceActor;
@@ -154,9 +160,10 @@ namespace DLsiteInfoGetter
 				}
 				imageUrl = imageUrl ?? string.Empty;
 
-				// 販売日（例：「2026-06-03 00:00:00」。取得できない場合は現在日時とする）
+				// 販売日（例：「2026-06-03 00:00:00」。取得できない場合は現在日時とし、HasSellDateをfalseにする）
 				DateTime sellDate;
-				if (!DateTime.TryParse(product.RegistDate, out sellDate))
+				bool hasSellDate = DateTime.TryParse(product.RegistDate, out sellDate);
+				if (!hasSellDate)
 				{
 					sellDate = DateTime.Now;
 				}
@@ -170,7 +177,7 @@ namespace DLsiteInfoGetter
 				string[] genreArray = ExtractNames(product.Genres);
 
 				// 作品情報のインスタンスを返す
-				return new DLsiteInfo(productId, title, circle, productType, imageUrl, sellDate, scenarioArray, illustArray, voiceActor, genreArray);
+				return new DLsiteInfo(productId, title, circle, productType, imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
 			}
 		}
 

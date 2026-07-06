@@ -44,6 +44,10 @@ namespace DLsiteInfoGetter
 		/// </summary>
 		public DateTime SellDate { get; private set; }
 		/// <summary>
+		/// 販売日が取得できたかどうか（falseの場合、SellDateには現在日時が入っている）
+		/// </summary>
+		public bool HasSellDate { get; private set; }
+		/// <summary>
 		/// シナリオ
 		/// </summary>
 		public string[] ScenarioWriter { get; private set; }
@@ -73,7 +77,7 @@ namespace DLsiteInfoGetter
 		/// <param name="sellDate">販売日</param>
 		/// <param name="voiceActor">声優</param>
 		/// <param name="genre">ジャンル</param>
-		private FanzaInfo(string productId, string title, string circle, string productType, string imageUrl, DateTime sellDate, string[] scenarioWriter, string[] illustrator, string[] voiceActor, string[] genre)
+		private FanzaInfo(string productId, string title, string circle, string productType, string imageUrl, DateTime sellDate, bool hasSellDate, string[] scenarioWriter, string[] illustrator, string[] voiceActor, string[] genre)
 		{
 			ProductId = productId;
 			Title = title;
@@ -81,6 +85,7 @@ namespace DLsiteInfoGetter
 			ProductType = productType;
 			ImageUrl = imageUrl;
 			SellDate = sellDate;
+			HasSellDate = hasSellDate;
 			ScenarioWriter = scenarioWriter;
 			Illustrator = illustrator;
 			VoiceActor = voiceActor;
@@ -155,10 +160,11 @@ namespace DLsiteInfoGetter
 				imageUrl = "https:" + imageUrl;
 			}
 
-			// 販売日（配信開始日。例：「2026/04/18 00:00」。取得できない場合は現在日時とする）
+			// 販売日（配信開始日。例：「2026/04/18 00:00」。取得できない場合は現在日時とし、HasSellDateをfalseにする）
 			var sellDateElement = doc.QuerySelector("dt.informationList__ttl:contains('配信開始日') + dd");
-			DateTime sellDate;
-			if (sellDateElement == null || !DateTime.TryParse(sellDateElement.TextContent.Trim(), out sellDate))
+			DateTime sellDate = DateTime.MinValue;
+			bool hasSellDate = sellDateElement != null && DateTime.TryParse(sellDateElement.TextContent.Trim(), out sellDate);
+			if (!hasSellDate)
 			{
 				sellDate = DateTime.Now;
 			}
@@ -170,7 +176,7 @@ namespace DLsiteInfoGetter
 			string[] genreArray = ExtractRowNames(doc, "ジャンル");
 
 			// 作品情報のインスタンスを返す
-			return new FanzaInfo(productId, title, circle, "d_", imageUrl, sellDate, scenarioArray, illustArray, voiceActor, genreArray);
+			return new FanzaInfo(productId, title, circle, "d_", imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
 		}
 
 		/// <summary>

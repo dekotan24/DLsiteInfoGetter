@@ -32,6 +32,7 @@ FANZAページの解析に[AngleSharp](https://github.com/AngleSharp/AngleSharp)
 |  -  | result.ProductType | string | 作品種別（RJ、VJなど） |
 |  -  | result.ImageUrl | string | 作品のサムネ画像URL |
 |  -  | result.SellDate | DateTime | 作品の販売日 |
+|  -  | result.HasSellDate | bool | 販売日が取得できたかどうか（falseの場合SellDateには現在日時が入る） |
 |  -  | result.ScenarioWriter | string[] | シナリオ |
 |  -  | result.Illustrator | string[] | イラスト |
 |  -  | result.VoiceActor | string[] | 声優 |
