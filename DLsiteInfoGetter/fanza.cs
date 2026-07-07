@@ -122,6 +122,13 @@ namespace DLsiteInfoGetter
 				throw new ArgumentException("入力されたテキストが作品ID形式ではありません。");
 			}
 
+			// キャッシュサーバの設定（DLL隣接のDLsiteInfoGetter.cache.json）がある場合は先にキャッシュを参照する
+			FanzaInfo cached = TryGetFromCache(productId);
+			if (cached != null)
+			{
+				return cached;
+			}
+
 			// 作品情報を取得するURLを構築する
 			string url = "https://www.dmm.co.jp/dc/doujin/-/detail/=/cid=" + productId + "/";
 
@@ -211,8 +218,117 @@ namespace DLsiteInfoGetter
 				}
 			}
 
-			// 作品情報のインスタンスを返す
-			return new FanzaInfo(productId, title, circle, "d_", workType, isAiGenerated, imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
+			// 作品情報のインスタンスを返す（キャッシュサーバの設定があれば取得結果を書き戻す）
+			FanzaInfo info = new FanzaInfo(productId, title, circle, "d_", workType, isAiGenerated, imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
+			TryStoreToCache(info);
+			return info;
+		}
+
+		/// <summary>
+		/// キャッシュサーバから作品情報を取得する
+		/// </summary>
+		/// <param name="productId">作品ID（d_123456形式・小文字）</param>
+		/// <returns>キャッシュされた作品情報。未キャッシュ・サーバ停止・設定なしの場合はnull</returns>
+		private static FanzaInfo TryGetFromCache(string productId)
+		{
+			string cacheBase = CacheConfig.ServerUrl;
+			if (cacheBase == null)
+			{
+				return null;
+			}
+			try
+			{
+				string json;
+				using (var wc = new TimeoutWebClient())
+				{
+					wc.TimeoutMs = CacheConfig.TimeoutMs;
+					wc.Encoding = Encoding.UTF8;
+					json = wc.DownloadString(cacheBase + "/api/fanza/" + productId);
+				}
+
+				FanzaCacheJson data;
+				var serializer = new DataContractJsonSerializer(typeof(FanzaCacheJson));
+				using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(json)))
+				{
+					data = (FanzaCacheJson)serializer.ReadObject(ms);
+				}
+				if (data == null || string.IsNullOrEmpty(data.Title))
+				{
+					return null;
+				}
+
+				// 販売日はhasSellDate=falseなら「現在日時」というFanzaInfo本来の仕様に合わせる
+				DateTime sellDate = DateTime.MinValue;
+				bool hasSellDate = data.HasSellDate && DateTime.TryParse(data.SellDate, out sellDate);
+				if (!hasSellDate)
+				{
+					sellDate = DateTime.Now;
+				}
+
+				return new FanzaInfo(productId, data.Title, data.Circle ?? string.Empty, "d_",
+					data.WorkType ?? string.Empty, data.IsAiGenerated, data.ImageUrl ?? string.Empty,
+					sellDate, hasSellDate,
+					data.ScenarioWriter ?? new string[0], data.Illustrator ?? new string[0],
+					data.VoiceActor ?? new string[0], data.Genre ?? new string[0]);
+			}
+			catch
+			{
+				// 未キャッシュ(404)・サーバ停止・解析失敗はすべてキャッシュミスとして直接取得に進む
+				return null;
+			}
+		}
+
+		/// <summary>
+		/// スクレイプ結果をキャッシュサーバへ書き戻す（ベストエフォート。失敗しても呼び出し元へは影響させない）
+		/// </summary>
+		/// <param name="info">書き戻す作品情報</param>
+		private static void TryStoreToCache(FanzaInfo info)
+		{
+			// 書き戻しはAPIキー必須（サーバ側で認証される。キー未設定なら送らない）
+			string cacheBase = CacheConfig.ServerUrl;
+			string apiKey = CacheConfig.ApiKey;
+			if (cacheBase == null || apiKey == null)
+			{
+				return;
+			}
+			try
+			{
+				var data = new FanzaCacheJson
+				{
+					Title = info.Title,
+					Circle = info.Circle,
+					WorkType = info.WorkType,
+					IsAiGenerated = info.IsAiGenerated,
+					ImageUrl = info.ImageUrl,
+					SellDate = info.SellDate.ToString("yyyy-MM-dd HH:mm:ss"),
+					HasSellDate = info.HasSellDate,
+					ScenarioWriter = info.ScenarioWriter,
+					Illustrator = info.Illustrator,
+					VoiceActor = info.VoiceActor,
+					Genre = info.Genre
+				};
+
+				string json;
+				var serializer = new DataContractJsonSerializer(typeof(FanzaCacheJson));
+				using (var ms = new MemoryStream())
+				{
+					serializer.WriteObject(ms, data);
+					json = Encoding.UTF8.GetString(ms.ToArray());
+				}
+
+				using (var wc = new TimeoutWebClient())
+				{
+					wc.TimeoutMs = CacheConfig.TimeoutMs;
+					wc.Encoding = Encoding.UTF8;
+					wc.Headers.Add(HttpRequestHeader.ContentType, "application/json");
+					wc.Headers.Add("X-Api-Key", apiKey);
+					wc.UploadString(cacheBase + "/api/fanza/" + info.ProductId, "POST", json);
+				}
+			}
+			catch
+			{
+				// 書き戻し失敗は無視する（次回また直接取得すればよい）
+			}
 		}
 
 		/// <summary>
@@ -355,6 +471,36 @@ namespace DLsiteInfoGetter
 		{
 			[DataMember(Name = "name")]
 			public string Name { get; set; }
+		}
+
+		/// <summary>
+		/// キャッシュサーバとの受け渡し形式（POSTで書き戻した内容がGETでそのまま返る）
+		/// </summary>
+		[DataContract]
+		private class FanzaCacheJson
+		{
+			[DataMember(Name = "title")]
+			public string Title { get; set; }
+			[DataMember(Name = "circle")]
+			public string Circle { get; set; }
+			[DataMember(Name = "workType")]
+			public string WorkType { get; set; }
+			[DataMember(Name = "isAiGenerated")]
+			public bool IsAiGenerated { get; set; }
+			[DataMember(Name = "imageUrl")]
+			public string ImageUrl { get; set; }
+			[DataMember(Name = "sellDate")]
+			public string SellDate { get; set; }
+			[DataMember(Name = "hasSellDate")]
+			public bool HasSellDate { get; set; }
+			[DataMember(Name = "scenarioWriter")]
+			public string[] ScenarioWriter { get; set; }
+			[DataMember(Name = "illustrator")]
+			public string[] Illustrator { get; set; }
+			[DataMember(Name = "voiceActor")]
+			public string[] VoiceActor { get; set; }
+			[DataMember(Name = "genre")]
+			public string[] Genre { get; set; }
 		}
 		#endregion
 	}

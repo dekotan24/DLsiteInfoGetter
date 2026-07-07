@@ -2,7 +2,7 @@
 // DLsiteInfoGetter：DLsiteから情報を取得するライブラリ
 //
 // 作者：小倉照孤（Ogura Deko）
-// バージョン：Ver.1.4
+// バージョン：Ver.1.6
 // メール：apps★fanet.work
 // Webサイト：https://fanet.work （日本限定）
 //
@@ -15,6 +15,8 @@
 // Ver.1.5：作品形式（WorkType/WorkTypeString）プロパティを追加（例：SOU/ボイス・ASMR、MOV/動画）
 // Ver.1.5.1：サイトID（SiteId）とAI生成作品判定（IsAiGenerated）を追加
 // Ver.1.5.2：FanzaInfoで404以外のWebException（一時的な障害）をArgumentExceptionに丸めず伝播するよう修正
+// Ver.1.6：自前キャッシュサーバ連携を追加（DLL隣接のDLsiteInfoGetter.cache.jsonがある場合のみ有効。
+//          DLsiteはキャッシュサーバ優先＋直接取得フォールバック、FANZAはキャッシュ参照＋取得結果の書き戻し）
 //
 
 using System;
@@ -145,70 +147,100 @@ namespace DLsiteInfoGetter
 			// 作品種別を判定する
 			string productType = productId.Substring(0, 2);
 
-			// 作品情報を取得するURLを構築する（product.json APIはmaniax/pro/aix等の全サイトの作品を返す）
-			string url = "https://www.dlsite.com/maniax/api/=/product.json?workno=" + productId;
+			// 作品情報を取得する（キャッシュサーバの設定があれば先にそちらを参照する）
+			string json = DownloadProductJson(productId);
 
-			// 作品情報を取得する
+			// JSONをパースする（存在しない作品IDの場合は空配列が返る）
+			ProductJson[] products;
+			try
+			{
+				products = DeserializeJson(json);
+			}
+			catch (SerializationException ex)
+			{
+				throw new ArgumentException("作品情報の解析に失敗しました。作品ID: " + productId, ex);
+			}
+			if (products == null || products.Length == 0)
+			{
+				throw new ArgumentException("作品情報が見つかりませんでした。作品ID: " + productId);
+			}
+			ProductJson product = products[0];
+
+			/* 値確定 */
+			string title = product.WorkName ?? string.Empty;
+			string circle = product.MakerName ?? string.Empty;
+			string workType = product.WorkType ?? string.Empty;
+			string workTypeString = product.WorkTypeString ?? string.Empty;
+
+			// AI生成作品の判定（aixセクション所属、またはoptionsにAIGフラグ）
+			string siteId = product.SiteId ?? string.Empty;
+			string options = product.Options ?? string.Empty;
+			bool isAiGenerated = siteId == "aix"
+				|| Regex.IsMatch(options, @"(^|#)AIG(#|$)");
+
+			// 画像URL（プロトコル相対形式「//img.dlsite.jp/...」で返るためhttpsを補完する）
+			string imageUrl = product.ImageMain != null ? product.ImageMain.Url : null;
+			if (!string.IsNullOrEmpty(imageUrl) && imageUrl.StartsWith("//"))
+			{
+				imageUrl = "https:" + imageUrl;
+			}
+			imageUrl = imageUrl ?? string.Empty;
+
+			// 販売日（例：「2026-06-03 00:00:00」。取得できない場合は現在日時とし、HasSellDateをfalseにする）
+			DateTime sellDate;
+			bool hasSellDate = DateTime.TryParse(product.RegistDate, out sellDate);
+			if (!hasSellDate)
+			{
+				sellDate = DateTime.Now;
+			}
+
+			// シナリオ・イラスト・声優（声優なし作品などではキー自体が存在しない）
+			string[] scenarioArray = ExtractNames(product.Creaters != null ? product.Creaters.ScenarioBy : null);
+			string[] illustArray = ExtractNames(product.Creaters != null ? product.Creaters.IllustBy : null);
+			string[] voiceActor = ExtractNames(product.Creaters != null ? product.Creaters.VoiceBy : null);
+
+			// ジャンル
+			string[] genreArray = ExtractNames(product.Genres);
+
+			// 作品情報のインスタンスを返す
+			return new DLsiteInfo(productId, title, circle, productType, workType, workTypeString, siteId, isAiGenerated, imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
+		}
+
+		/// <summary>
+		/// product.jsonを取得する。キャッシュサーバの設定（DLL隣接のDLsiteInfoGetter.cache.json）が
+		/// ある場合は先にキャッシュサーバへ問い合わせ、失敗時はDLsiteへ直接取得しにいく
+		/// </summary>
+		/// <param name="productId">作品ID</param>
+		/// <returns>product.jsonのレスポンス文字列</returns>
+		private static string DownloadProductJson(string productId)
+		{
+			// キャッシュサーバはDLsite互換のパス・レスポンス形式を提供する（ベースURLの差し替えのみ）
+			const string apiPath = "/maniax/api/=/product.json?workno=";
+
+			string cacheBase = CacheConfig.ServerUrl;
+			if (cacheBase != null)
+			{
+				try
+				{
+					using (var wc = new TimeoutWebClient())
+					{
+						wc.TimeoutMs = CacheConfig.TimeoutMs;
+						wc.Encoding = Encoding.UTF8;
+						wc.Headers.Add(HttpRequestHeader.UserAgent, "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+						return wc.DownloadString(cacheBase + apiPath + productId);
+					}
+				}
+				catch (WebException)
+				{
+					// キャッシュサーバ停止・オリジン障害(502)等はDLsiteへの直接取得にフォールバック
+				}
+			}
+
 			using (WebClient wc = new WebClient())
 			{
 				wc.Encoding = Encoding.UTF8;
 				wc.Headers.Add(HttpRequestHeader.UserAgent, "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
-				string json = wc.DownloadString(url);
-
-				// JSONをパースする（存在しない作品IDの場合は空配列が返る）
-				ProductJson[] products;
-				try
-				{
-					products = DeserializeJson(json);
-				}
-				catch (SerializationException ex)
-				{
-					throw new ArgumentException("作品情報の解析に失敗しました。作品ID: " + productId, ex);
-				}
-				if (products == null || products.Length == 0)
-				{
-					throw new ArgumentException("作品情報が見つかりませんでした。作品ID: " + productId);
-				}
-				ProductJson product = products[0];
-
-				/* 値確定 */
-				string title = product.WorkName ?? string.Empty;
-				string circle = product.MakerName ?? string.Empty;
-				string workType = product.WorkType ?? string.Empty;
-				string workTypeString = product.WorkTypeString ?? string.Empty;
-
-				// AI生成作品の判定（aixセクション所属、またはoptionsにAIGフラグ）
-				string siteId = product.SiteId ?? string.Empty;
-				string options = product.Options ?? string.Empty;
-				bool isAiGenerated = siteId == "aix"
-					|| Regex.IsMatch(options, @"(^|#)AIG(#|$)");
-
-				// 画像URL（プロトコル相対形式「//img.dlsite.jp/...」で返るためhttpsを補完する）
-				string imageUrl = product.ImageMain != null ? product.ImageMain.Url : null;
-				if (!string.IsNullOrEmpty(imageUrl) && imageUrl.StartsWith("//"))
-				{
-					imageUrl = "https:" + imageUrl;
-				}
-				imageUrl = imageUrl ?? string.Empty;
-
-				// 販売日（例：「2026-06-03 00:00:00」。取得できない場合は現在日時とし、HasSellDateをfalseにする）
-				DateTime sellDate;
-				bool hasSellDate = DateTime.TryParse(product.RegistDate, out sellDate);
-				if (!hasSellDate)
-				{
-					sellDate = DateTime.Now;
-				}
-
-				// シナリオ・イラスト・声優（声優なし作品などではキー自体が存在しない）
-				string[] scenarioArray = ExtractNames(product.Creaters != null ? product.Creaters.ScenarioBy : null);
-				string[] illustArray = ExtractNames(product.Creaters != null ? product.Creaters.IllustBy : null);
-				string[] voiceActor = ExtractNames(product.Creaters != null ? product.Creaters.VoiceBy : null);
-
-				// ジャンル
-				string[] genreArray = ExtractNames(product.Genres);
-
-				// 作品情報のインスタンスを返す
-				return new DLsiteInfo(productId, title, circle, productType, workType, workTypeString, siteId, isAiGenerated, imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
+				return wc.DownloadString("https://www.dlsite.com" + apiPath + productId);
 			}
 		}
 
