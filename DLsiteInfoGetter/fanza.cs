@@ -1,7 +1,7 @@
 //
 // FanzaInfo：FANZA同人から情報を取得するクラス
 //
-// 対応する作品ID形式：d_123456（FANZA同人のcid）
+// 対応する作品ID形式：d_123456（FANZA同人のcid。d_aisoft3356 のような英字入りレーベル形式も存在する）
 // 対応するURL形式：https://www.dmm.co.jp/dc/doujin/-/detail/=/cid=d_123456/
 //
 // ※年齢確認はCookie「age_check_done=1」で回避する
@@ -10,7 +10,10 @@
 using AngleSharp.Html.Parser;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -35,6 +38,10 @@ namespace DLsiteInfoGetter
 		/// 作品種別
 		/// </summary>
 		public string ProductType { get; private set; }
+		/// <summary>
+		/// 作品形式（パンくずリスト由来のカテゴリ名。例：「ボイス」「ゲーム」「CG・イラスト」。取得できない場合は空文字）
+		/// </summary>
+		public string WorkType { get; private set; }
 		/// <summary>
 		/// 作品画像のURL
 		/// </summary>
@@ -77,12 +84,13 @@ namespace DLsiteInfoGetter
 		/// <param name="sellDate">販売日</param>
 		/// <param name="voiceActor">声優</param>
 		/// <param name="genre">ジャンル</param>
-		private FanzaInfo(string productId, string title, string circle, string productType, string imageUrl, DateTime sellDate, bool hasSellDate, string[] scenarioWriter, string[] illustrator, string[] voiceActor, string[] genre)
+		private FanzaInfo(string productId, string title, string circle, string productType, string workType, string imageUrl, DateTime sellDate, bool hasSellDate, string[] scenarioWriter, string[] illustrator, string[] voiceActor, string[] genre)
 		{
 			ProductId = productId;
 			Title = title;
 			Circle = circle;
 			ProductType = productType;
+			WorkType = workType;
 			ImageUrl = imageUrl;
 			SellDate = sellDate;
 			HasSellDate = hasSellDate;
@@ -175,25 +183,99 @@ namespace DLsiteInfoGetter
 			string[] voiceActor = ExtractRowNames(doc, "声優");
 			string[] genreArray = ExtractRowNames(doc, "ジャンル");
 
+			// 作品形式（パンくずリストのJSON-LDから抽出する）
+			string workType = ExtractBreadcrumbWorkType(doc, circle);
+
 			// 作品情報のインスタンスを返す
-			return new FanzaInfo(productId, title, circle, "d_", imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
+			return new FanzaInfo(productId, title, circle, "d_", workType, imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
 		}
 
 		/// <summary>
 		/// 入力されたテキストを作品ID形式に整形する
 		/// </summary>
 		/// <param name="rawText">FANZAのURLもしくは作品ID</param>
-		/// <returns>抽出した作品ID（d_123456形式・小文字）</returns>
+		/// <returns>抽出した作品ID（d_123456／d_aisoft3356形式・小文字）</returns>
 		private static string TextAnalyze(string rawText)
 		{
-			// URLもしくはテキストからd_+数字の作品IDを抽出する（cidは小文字で扱う）
-			Match match = Regex.Match(rawText, @"d_(\d+)", RegexOptions.IgnoreCase);
+			// URLもしくはテキストからd_+英字レーベル(省略可)+数字の作品IDを抽出する（cidは小文字で扱う）
+			// 例：d_123456、d_aisoft3356。英数字の直後のd_は誤検出（sound_01等）なので除外する
+			Match match = Regex.Match(rawText, @"(?<![a-zA-Z0-9])d_([a-z]*\d+)", RegexOptions.IgnoreCase);
 			if (!match.Success)
 			{
 				return string.Empty;
 			}
 
-			return "d_" + match.Groups[1].Value;
+			return "d_" + match.Groups[1].Value.ToLowerInvariant();
+		}
+
+		/// <summary>
+		/// パンくずリストのJSON-LD（BreadcrumbList）から作品形式（カテゴリ名）を抽出する
+		/// </summary>
+		/// <param name="doc">パース済みHTMLドキュメント</param>
+		/// <param name="circle">サークル名（この項目の次がカテゴリ）</param>
+		/// <returns>カテゴリ名（例：「ボイス」）。取得できない場合は空文字</returns>
+		/// <remarks>
+		/// パンくずの構造：FANZA同人 > サークル一覧 > (サークル名) > (カテゴリ) > [シリーズ名] > (作品名)
+		/// サークル名の次の項目をカテゴリとして採用し、サークル名が見つからない場合はposition=4にフォールバックする。
+		/// </remarks>
+		private static string ExtractBreadcrumbWorkType(AngleSharp.Html.Dom.IHtmlDocument doc, string circle)
+		{
+			var scripts = doc.QuerySelectorAll("script[type='application/ld+json']");
+			foreach (var script in scripts)
+			{
+				string json = script.TextContent;
+				if (json == null || !json.Contains("BreadcrumbList"))
+				{
+					continue;
+				}
+
+				// スクリプトは「//<![CDATA[ ... //]]>」で包まれているため、JSON本体（最初の{から最後の}まで）を切り出す
+				int start = json.IndexOf('{');
+				int end = json.LastIndexOf('}');
+				if (start < 0 || end <= start)
+				{
+					continue;
+				}
+				json = json.Substring(start, end - start + 1);
+
+				BreadcrumbJson breadcrumb;
+				try
+				{
+					var serializer = new DataContractJsonSerializer(typeof(BreadcrumbJson));
+					using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(json)))
+					{
+						breadcrumb = (BreadcrumbJson)serializer.ReadObject(ms);
+					}
+				}
+				catch (SerializationException)
+				{
+					continue;
+				}
+
+				if (breadcrumb == null || breadcrumb.Items == null)
+				{
+					continue;
+				}
+
+				// サークル名の次の項目を探す（最後の項目=作品名は除く）
+				for (int i = 0; i < breadcrumb.Items.Length - 1; i++)
+				{
+					if (!string.IsNullOrEmpty(circle) && breadcrumb.Items[i].GetName() == circle && i + 1 < breadcrumb.Items.Length - 1)
+					{
+						return breadcrumb.Items[i + 1].GetName();
+					}
+				}
+
+				// フォールバック：position=4（FANZA同人 > サークル一覧 > サークル > カテゴリ）
+				foreach (var item in breadcrumb.Items)
+				{
+					if (item.Position == 4)
+					{
+						return item.GetName();
+					}
+				}
+			}
+			return string.Empty;
 		}
 
 		/// <summary>
@@ -213,6 +295,41 @@ namespace DLsiteInfoGetter
 				names.Add(element.TextContent.Trim());
 			}
 			return names.ToArray();
+		}
+		#endregion
+
+		#region JSON定義
+		[DataContract]
+		private class BreadcrumbJson
+		{
+			[DataMember(Name = "itemListElement")]
+			public BreadcrumbItemJson[] Items { get; set; }
+		}
+
+		[DataContract]
+		private class BreadcrumbItemJson
+		{
+			[DataMember(Name = "position")]
+			public int Position { get; set; }
+			// nameは「itemオブジェクト内」に入る形式（FANZA同人の実ページ）と直下に入る形式（schema.orgの別表記）の両対応
+			[DataMember(Name = "name")]
+			public string Name { get; set; }
+			[DataMember(Name = "item")]
+			public BreadcrumbItemBodyJson Item { get; set; }
+
+			public string GetName()
+			{
+				if (!string.IsNullOrEmpty(Name)) return Name;
+				if (Item != null && !string.IsNullOrEmpty(Item.Name)) return Item.Name;
+				return string.Empty;
+			}
+		}
+
+		[DataContract]
+		private class BreadcrumbItemBodyJson
+		{
+			[DataMember(Name = "name")]
+			public string Name { get; set; }
 		}
 		#endregion
 	}

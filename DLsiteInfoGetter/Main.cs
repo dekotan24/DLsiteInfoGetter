@@ -12,6 +12,7 @@
 // Ver.1.3：販売日、シナリオ、イラスト、声優、ジャンルに対応
 // Ver.1.4：情報取得をHTMLスクレイピングからproduct.json APIに移行（AI生成作品(aix)などの新レイアウト作品に対応）
 // Ver.1.4.1：販売日の取得成否を示すHasSellDateプロパティを追加
+// Ver.1.5：作品形式（WorkType/WorkTypeString）プロパティを追加（例：SOU/ボイス・ASMR、MOV/動画）
 //
 
 using System;
@@ -44,6 +45,14 @@ namespace DLsiteInfoGetter
 		/// 作品種別
 		/// </summary>
 		public string ProductType { get; private set; }
+		/// <summary>
+		/// 作品形式のコード（例：SOU=ボイス・ASMR、MOV=動画、RPG=ロールプレイング。取得できない場合は空文字）
+		/// </summary>
+		public string WorkType { get; private set; }
+		/// <summary>
+		/// 作品形式の表示名（例：「ボイス・ASMR」「動画」。取得できない場合は空文字）
+		/// </summary>
+		public string WorkTypeString { get; private set; }
 		/// <summary>
 		/// 作品画像のURL
 		/// </summary>
@@ -86,12 +95,14 @@ namespace DLsiteInfoGetter
 		/// <param name="voiceActor">声優</param>
 		/// <param name="sellDate">販売日</param>
 		/// <param name="genre">ジャンル</param>
-		private DLsiteInfo(string productId, string title, string circle, string productType, string imageUrl, DateTime sellDate, bool hasSellDate, string[] scenarioWriter, string[] illustrator, string[] voiceActor, string[] genre)
+		private DLsiteInfo(string productId, string title, string circle, string productType, string workType, string workTypeString, string imageUrl, DateTime sellDate, bool hasSellDate, string[] scenarioWriter, string[] illustrator, string[] voiceActor, string[] genre)
 		{
 			ProductId = productId;
 			Title = title;
 			Circle = circle;
 			ProductType = productType;
+			WorkType = workType;
+			WorkTypeString = workTypeString;
 			ImageUrl = imageUrl;
 			SellDate = sellDate;
 			HasSellDate = hasSellDate;
@@ -151,6 +162,8 @@ namespace DLsiteInfoGetter
 				/* 値確定 */
 				string title = product.WorkName ?? string.Empty;
 				string circle = product.MakerName ?? string.Empty;
+				string workType = product.WorkType ?? string.Empty;
+				string workTypeString = product.WorkTypeString ?? string.Empty;
 
 				// 画像URL（プロトコル相対形式「//img.dlsite.jp/...」で返るためhttpsを補完する）
 				string imageUrl = product.ImageMain != null ? product.ImageMain.Url : null;
@@ -177,7 +190,7 @@ namespace DLsiteInfoGetter
 				string[] genreArray = ExtractNames(product.Genres);
 
 				// 作品情報のインスタンスを返す
-				return new DLsiteInfo(productId, title, circle, productType, imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
+				return new DLsiteInfo(productId, title, circle, productType, workType, workTypeString, imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
 			}
 		}
 
@@ -247,6 +260,10 @@ namespace DLsiteInfoGetter
 			public string WorkName { get; set; }
 			[DataMember(Name = "maker_name")]
 			public string MakerName { get; set; }
+			[DataMember(Name = "work_type")]
+			public string WorkType { get; set; }
+			[DataMember(Name = "work_type_string")]
+			public string WorkTypeString { get; set; }
 			[DataMember(Name = "regist_date")]
 			public string RegistDate { get; set; }
 			[DataMember(Name = "image_main")]
