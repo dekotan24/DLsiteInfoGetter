@@ -43,6 +43,10 @@ namespace DLsiteInfoGetter
 		/// </summary>
 		public string WorkType { get; private set; }
 		/// <summary>
+		/// AI生成作品かどうか（作品形式アイコンが「コミック・AI」のように「・AI」付きで表示される作品）
+		/// </summary>
+		public bool IsAiGenerated { get; private set; }
+		/// <summary>
 		/// 作品画像のURL
 		/// </summary>
 		public string ImageUrl { get; private set; }
@@ -84,13 +88,14 @@ namespace DLsiteInfoGetter
 		/// <param name="sellDate">販売日</param>
 		/// <param name="voiceActor">声優</param>
 		/// <param name="genre">ジャンル</param>
-		private FanzaInfo(string productId, string title, string circle, string productType, string workType, string imageUrl, DateTime sellDate, bool hasSellDate, string[] scenarioWriter, string[] illustrator, string[] voiceActor, string[] genre)
+		private FanzaInfo(string productId, string title, string circle, string productType, string workType, bool isAiGenerated, string imageUrl, DateTime sellDate, bool hasSellDate, string[] scenarioWriter, string[] illustrator, string[] voiceActor, string[] genre)
 		{
 			ProductId = productId;
 			Title = title;
 			Circle = circle;
 			ProductType = productType;
 			WorkType = workType;
+			IsAiGenerated = isAiGenerated;
 			ImageUrl = imageUrl;
 			SellDate = sellDate;
 			HasSellDate = hasSellDate;
@@ -186,8 +191,20 @@ namespace DLsiteInfoGetter
 			// 作品形式（パンくずリストのJSON-LDから抽出する）
 			string workType = ExtractBreadcrumbWorkType(doc, circle);
 
+			// AI生成作品の判定（作品属性アイコンが「コミック・AI」のように「・AI」付きになる）
+			bool isAiGenerated = false;
+			var attributeIcons = doc.QuerySelectorAll(".productAttribute-listItem span");
+			foreach (var icon in attributeIcons)
+			{
+				if (icon.TextContent != null && icon.TextContent.Trim().EndsWith("・AI"))
+				{
+					isAiGenerated = true;
+					break;
+				}
+			}
+
 			// 作品情報のインスタンスを返す
-			return new FanzaInfo(productId, title, circle, "d_", workType, imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
+			return new FanzaInfo(productId, title, circle, "d_", workType, isAiGenerated, imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
 		}
 
 		/// <summary>

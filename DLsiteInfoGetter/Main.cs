@@ -13,6 +13,7 @@
 // Ver.1.4：情報取得をHTMLスクレイピングからproduct.json APIに移行（AI生成作品(aix)などの新レイアウト作品に対応）
 // Ver.1.4.1：販売日の取得成否を示すHasSellDateプロパティを追加
 // Ver.1.5：作品形式（WorkType/WorkTypeString）プロパティを追加（例：SOU/ボイス・ASMR、MOV/動画）
+// Ver.1.5.1：サイトID（SiteId）とAI生成作品判定（IsAiGenerated）を追加
 //
 
 using System;
@@ -53,6 +54,14 @@ namespace DLsiteInfoGetter
 		/// 作品形式の表示名（例：「ボイス・ASMR」「動画」。取得できない場合は空文字）
 		/// </summary>
 		public string WorkTypeString { get; private set; }
+		/// <summary>
+		/// 作品が属するサイトのID（例：maniax=同人、pro=商業、aix=AI生成作品。取得できない場合は空文字）
+		/// </summary>
+		public string SiteId { get; private set; }
+		/// <summary>
+		/// AI生成作品かどうか（aixセクションの作品、またはoptionsにAIGフラグを持つ作品）
+		/// </summary>
+		public bool IsAiGenerated { get; private set; }
 		/// <summary>
 		/// 作品画像のURL
 		/// </summary>
@@ -95,7 +104,7 @@ namespace DLsiteInfoGetter
 		/// <param name="voiceActor">声優</param>
 		/// <param name="sellDate">販売日</param>
 		/// <param name="genre">ジャンル</param>
-		private DLsiteInfo(string productId, string title, string circle, string productType, string workType, string workTypeString, string imageUrl, DateTime sellDate, bool hasSellDate, string[] scenarioWriter, string[] illustrator, string[] voiceActor, string[] genre)
+		private DLsiteInfo(string productId, string title, string circle, string productType, string workType, string workTypeString, string siteId, bool isAiGenerated, string imageUrl, DateTime sellDate, bool hasSellDate, string[] scenarioWriter, string[] illustrator, string[] voiceActor, string[] genre)
 		{
 			ProductId = productId;
 			Title = title;
@@ -103,6 +112,8 @@ namespace DLsiteInfoGetter
 			ProductType = productType;
 			WorkType = workType;
 			WorkTypeString = workTypeString;
+			SiteId = siteId;
+			IsAiGenerated = isAiGenerated;
 			ImageUrl = imageUrl;
 			SellDate = sellDate;
 			HasSellDate = hasSellDate;
@@ -165,6 +176,12 @@ namespace DLsiteInfoGetter
 				string workType = product.WorkType ?? string.Empty;
 				string workTypeString = product.WorkTypeString ?? string.Empty;
 
+				// AI生成作品の判定（aixセクション所属、またはoptionsにAIGフラグ）
+				string siteId = product.SiteId ?? string.Empty;
+				string options = product.Options ?? string.Empty;
+				bool isAiGenerated = siteId == "aix"
+					|| Regex.IsMatch(options, @"(^|#)AIG(#|$)");
+
 				// 画像URL（プロトコル相対形式「//img.dlsite.jp/...」で返るためhttpsを補完する）
 				string imageUrl = product.ImageMain != null ? product.ImageMain.Url : null;
 				if (!string.IsNullOrEmpty(imageUrl) && imageUrl.StartsWith("//"))
@@ -190,7 +207,7 @@ namespace DLsiteInfoGetter
 				string[] genreArray = ExtractNames(product.Genres);
 
 				// 作品情報のインスタンスを返す
-				return new DLsiteInfo(productId, title, circle, productType, workType, workTypeString, imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
+				return new DLsiteInfo(productId, title, circle, productType, workType, workTypeString, siteId, isAiGenerated, imageUrl, sellDate, hasSellDate, scenarioArray, illustArray, voiceActor, genreArray);
 			}
 		}
 
@@ -264,6 +281,10 @@ namespace DLsiteInfoGetter
 			public string WorkType { get; set; }
 			[DataMember(Name = "work_type_string")]
 			public string WorkTypeString { get; set; }
+			[DataMember(Name = "site_id")]
+			public string SiteId { get; set; }
+			[DataMember(Name = "options")]
+			public string Options { get; set; }
 			[DataMember(Name = "regist_date")]
 			public string RegistDate { get; set; }
 			[DataMember(Name = "image_main")]
