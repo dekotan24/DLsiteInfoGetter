@@ -14,6 +14,7 @@
 // Ver.1.4.1：販売日の取得成否を示すHasSellDateプロパティを追加
 // Ver.1.5：作品形式（WorkType/WorkTypeString）プロパティを追加（例：SOU/ボイス・ASMR、MOV/動画）
 // Ver.1.5.1：サイトID（SiteId）とAI生成作品判定（IsAiGenerated）を追加
+// Ver.1.5.2：FanzaInfoで404以外のWebException（一時的な障害）をArgumentExceptionに丸めず伝播するよう修正
 //
 
 using System;

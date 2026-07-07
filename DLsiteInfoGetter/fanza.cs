@@ -139,7 +139,15 @@ namespace DLsiteInfoGetter
 				}
 				catch (WebException ex)
 				{
-					throw new ArgumentException("作品情報が見つかりませんでした。作品ID: " + productId, ex);
+					// 404のみ「作品が存在しない」と確定できる。それ以外（503・タイムアウト・接続断等）は
+					// 一時的な障害の可能性があるためWebExceptionのまま伝播させ、呼び出し側に再試行判断させる
+					// （以前は全部ArgumentExceptionに丸めていたため、一時障害が恒久not found扱いされる問題があった）
+					HttpWebResponse response = ex.Response as HttpWebResponse;
+					if (response != null && response.StatusCode == HttpStatusCode.NotFound)
+					{
+						throw new ArgumentException("作品情報が見つかりませんでした。作品ID: " + productId, ex);
+					}
+					throw;
 				}
 			}
 
