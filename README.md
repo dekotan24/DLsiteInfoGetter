@@ -10,6 +10,13 @@ FANZAページの解析に[AngleSharp](https://github.com/AngleSharp/AngleSharp)
 
 ## ※Ver.1.2から使い方が変わっています！
 
+## Ver.1.7の変更点
+- 取得項目を大幅に追加しました（かな表記・サークルID・年齢区分・作品カテゴリ・ファイル形式/容量・ページ数・シリーズ・紹介文・サンプル画像・音楽/作者/その他クリエイター・ジャンル詳細）。プロパティ一覧は下記の表を参照
+- `product.json`のパース拡張のため、**キャッシュサーバ経由でもDLsite直接取得（フォールバック時）でも同じ項目が取得できます**
+
+## Ver.1.6の変更点
+- 自前キャッシュサーバ連携を追加しました。**DLLと同じフォルダに `DLsiteInfoGetter.cache.json` がある場合のみ有効**で、無ければ従来通り直接取得します（下記「キャッシュサーバ設定」参照）
+
 ## Ver.1.5の変更点
 - 作品形式（`WorkType`/`WorkTypeString`）プロパティを追加しました（例：`SOU`/`ボイス・ASMR`、`MOV`/`動画`）。FANZA同人はページのカテゴリ名（`ボイス`、`コミック`等）を返します
 - サイトID（`SiteId`）とAI生成作品判定（`IsAiGenerated`）を追加しました（v1.5.1）
@@ -55,6 +62,30 @@ FANZAページの解析に[AngleSharp](https://github.com/AngleSharp/AngleSharp)
 |  -  | result.VoiceActor | string[] | 声優 |
 |  -  | result.Genre | string[] | ジャンル |
 
+Ver.1.7で追加されたプロパティ（未取得時はstring=空文字、配列=空配列、数値=0、`PageNumber`=null）：
+
+| I/O | パラメータ | 型 | 概要 |
+|-----|-------------|----|----|
+|  -  | result.WorkNameKana | string | 作品名のかな表記（五十音ソートに使える） |
+|  -  | result.MakerId | string | サークル・メーカーのID（例：`RG01067106`）。名前の表記ゆれに依存しないグルーピング用 |
+|  -  | result.WorkCategory | string | 作品カテゴリ（`doujin`=同人、`com`=商業など） |
+|  -  | result.AgeCategory | int | 年齢区分のコード（1=全年齢、2=R-15、3=18禁） |
+|  -  | result.AgeCategoryString | string | 年齢区分の文字列（`all` / `r15` / `adult`） |
+|  -  | result.SexCategory | int | 対象性別コード（product.jsonの生値。値の意味は非公開のため参考情報） |
+|  -  | result.IsBl | bool | BL作品フラグ（product.jsonの生値） |
+|  -  | result.IsTl | bool | TL作品フラグ（※実データ上は男性向け作品でもtrueが返ることが多く、判別には使えない可能性あり） |
+|  -  | result.FileTypeString | string | ファイル形式の表示名（「WAV」「APK」「JPEG」など） |
+|  -  | result.ContentsFileSize | long | 作品ファイルの合計サイズ（バイト） |
+|  -  | result.PageNumber | int? | ページ数（漫画・CG集など。概念がない作品はnull） |
+|  -  | result.SeriesId | string | シリーズID（シリーズに属さない作品は空文字） |
+|  -  | result.SeriesName | string | シリーズ名 |
+|  -  | result.IntroS | string | 短い紹介文 |
+|  -  | result.ImageSamples | string[] | サンプル画像のURL（表示順・https補完済み） |
+|  -  | result.MusicComposer | string[] | 音楽 |
+|  -  | result.Author | string[] | 作者 |
+|  -  | result.OtherCreators | string[] | その他のクリエイター |
+|  -  | result.GenreDetails | DLsiteGenre[] | ジャンル詳細（`Id`=ジャンルID / `Name`=名前 / `SearchVal`=検索用値）。名前だけでよければ`Genre`を使う |
+
 
 ## 使い方（FANZA同人）
 	using DLsiteInfoGetter;
@@ -68,6 +99,27 @@ FANZAページの解析に[AngleSharp](https://github.com/AngleSharp/AngleSharp)
 - `IsAiGenerated`は作品形式アイコンの「・AI」表記（例：`コミック・AI`）で判定します
 
 
+
+## キャッシュサーバ設定（Ver.1.6+・任意）
+
+DLLと同じフォルダに `DLsiteInfoGetter.cache.json` を置くと、DLsite/FANZAへの直接アクセスの前にキャッシュサーバを参照するようになります。**ファイルが無ければ従来通りの動作**（直接取得のみ）です。
+
+	{
+	  "cacheServerUrl": "https://dlinfo.fanet.work",
+	  "timeoutMs": 3000,
+	  "apiKey": "（任意）"
+	}
+
+| キー | 必須 | 概要 |
+|------|------|------|
+| cacheServerUrl | 必須 | キャッシュサーバのベースURL |
+| timeoutMs | 任意 | キャッシュサーバへのタイムアウト（既定3000ms） |
+| apiKey | 任意 | FANZA情報の書き戻し用キー（サーバの`/keys`ページで発行）。省略時は参照のみ |
+
+動作の詳細：
+- `DLsiteInfo.GetInfo()`はキャッシュサーバを優先参照し、タイムアウト・接続不可・サーバ障害時は自動でDLsite直接取得にフォールバックします（アプリ側の対応は不要）
+- `FanzaInfo.GetInfo()`はキャッシュにあればスクレイプせずに返し、無ければFANZAをスクレイプして結果をサーバへ書き戻します（`apiKey`設定時のみ。書き戻し失敗は呼び出し元に影響しません）
+- キャッシュサーバはDLsiteと同じ`product.json`形式を返すため、取得できる項目はどちらの経路でも同一です
 
 ## 実装例（C#であればtry-catchで例外を検知できる…らしい。）
 	private void SearchButton_Click(object sender, EventArgs e)
