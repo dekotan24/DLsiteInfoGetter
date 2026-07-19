@@ -20,6 +20,9 @@
 // Ver.1.7：取得項目を大幅追加（かな表記・サークルID・年齢/対象区分・作品カテゴリ・ファイル形式/容量・
 //          ページ数・シリーズ・紹介文・サンプル画像・音楽/作者/その他クリエイター・ジャンル詳細）。
 //          product.jsonのパース拡張のため、キャッシュサーバ経由/DLsite直接取得のどちらでも同じ項目が取れる
+// Ver.1.7.1：AngleSharpを1.0.4→1.5.1に更新（CVE-2026-54570・CVSS 6.9のHTML属性値エスケープ不備を修正）。
+//            PageNumberの取得不具合を修正（ボイス作品等でpage_numberに"MP3同梱"のような文字列が
+//            返るとint?変換に失敗していた問題。string型で受けるよう変更）
 //
 
 using System;
@@ -423,6 +426,14 @@ namespace DLsiteInfoGetter
 				genreDetails[i] = new DLsiteGenre(genresJson[i].Id, genresJson[i].Name ?? string.Empty, genresJson[i].SearchVal ?? string.Empty);
 			}
 
+			// ページ数（数値として解釈できない場合＝ページ数の概念がない作品はnull）
+			int? pageNumber = null;
+			int pageNumberValue;
+			if (product.PageNumber != null && int.TryParse(product.PageNumber, out pageNumberValue))
+			{
+				pageNumber = pageNumberValue;
+			}
+
 			// サンプル画像URL（プロトコル相対形式のためhttpsを補完する）
 			SampleJson[] samplesJson = product.ImageSamples ?? new SampleJson[0];
 			var sampleList = new System.Collections.Generic.List<string>(samplesJson.Length);
@@ -453,7 +464,7 @@ namespace DLsiteInfoGetter
 				IsTl = product.IsTl,
 				FileTypeString = product.FileTypeString ?? string.Empty,
 				ContentsFileSize = product.ContentsFileSize,
-				PageNumber = product.PageNumber,
+				PageNumber = pageNumber,
 				SeriesId = product.SeriesId ?? string.Empty,
 				SeriesName = product.SeriesName ?? string.Empty,
 				IntroS = product.IntroS ?? string.Empty,
@@ -532,6 +543,11 @@ namespace DLsiteInfoGetter
 		/// <returns>作品情報の配列</returns>
 		private static ProductJson[] DeserializeJson(string json)
 		{
+			// page_numberはマンガ・CG集では数値（ページ数）が返るが、ボイス作品等では
+			// "MP3同梱"のような説明文字列が返ることがある。ProductJson.PageNumberはstring型で
+			// 受けるため、数値リテラルのpage_numberは事前に文字列へ変換しておく
+			json = Regex.Replace(json, "\"page_number\":(\\d+)", "\"page_number\":\"$1\"");
+
 			var serializer = new DataContractJsonSerializer(typeof(ProductJson[]));
 			using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(json)))
 			{
@@ -600,7 +616,7 @@ namespace DLsiteInfoGetter
 			[DataMember(Name = "contents_file_size")]
 			public long ContentsFileSize { get; set; }
 			[DataMember(Name = "page_number")]
-			public int? PageNumber { get; set; }
+			public string PageNumber { get; set; }
 			[DataMember(Name = "series_id")]
 			public string SeriesId { get; set; }
 			[DataMember(Name = "series_name")]
