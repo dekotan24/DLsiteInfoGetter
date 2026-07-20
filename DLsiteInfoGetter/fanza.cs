@@ -4,7 +4,8 @@
 // 対応する作品ID形式：d_123456（FANZA同人のcid。d_aisoft3356 のような英字入りレーベル形式も存在する）
 // 対応するURL形式：https://www.dmm.co.jp/dc/doujin/-/detail/=/cid=d_123456/
 //
-// ※年齢確認はCookie「age_check_done=1」で回避する
+// ※年齢確認はage_check/=/declared=yes/エンドポイントを経由して回避する（サーバ発行のCookieをCookieContainerで受ける）
+//   静的Cookie「age_check_done=1」の直付けは2026年7月頃から通用しなくなった（guest_id等のサーバ発行Cookieが必須になった）
 //
 
 using AngleSharp.Html.Parser;
@@ -132,35 +133,45 @@ namespace DLsiteInfoGetter
 			// 作品情報を取得するURLを構築する
 			string url = "https://www.dmm.co.jp/dc/doujin/-/detail/=/cid=" + productId + "/";
 
-			// 作品情報を取得する
+			// 作品情報を取得する。年齢確認はdeclared=yesエンドポイント経由で回避する
+			// （declared=yesが年齢確認Cookie（age_check_done/ckcy/guest_id）をSet-Cookieしつつrurlへ302するため、
+			//   CookieContainer付きでリダイレクトを追跡すると1リクエストで作品ページに到達できる）
+			string ageCheckUrl = "https://www.dmm.co.jp/age_check/=/declared=yes/?rurl=" + Uri.EscapeDataString(url);
 			string html;
-			using (WebClient wc = new WebClient())
+			try
 			{
-				wc.Encoding = Encoding.UTF8;
-				wc.Headers.Add(HttpRequestHeader.UserAgent, "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
-				// 年齢確認を回避する
-				wc.Headers.Add(HttpRequestHeader.Cookie, "age_check_done=1");
-				try
+				HttpWebRequest request = (HttpWebRequest)WebRequest.Create(ageCheckUrl);
+				request.CookieContainer = new CookieContainer();
+				request.AllowAutoRedirect = true;
+				request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+				using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+				using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
 				{
-					html = wc.DownloadString(url);
+					html = reader.ReadToEnd();
 				}
-				catch (WebException ex)
+			}
+			catch (WebException ex)
+			{
+				// 404のみ「作品が存在しない」と確定できる。それ以外（503・タイムアウト・接続断等）は
+				// 一時的な障害の可能性があるためWebExceptionのまま伝播させ、呼び出し側に再試行判断させる
+				// （以前は全部ArgumentExceptionに丸めていたため、一時障害が恒久not found扱いされる問題があった）
+				HttpWebResponse errorResponse = ex.Response as HttpWebResponse;
+				if (errorResponse != null && errorResponse.StatusCode == HttpStatusCode.NotFound)
 				{
-					// 404のみ「作品が存在しない」と確定できる。それ以外（503・タイムアウト・接続断等）は
-					// 一時的な障害の可能性があるためWebExceptionのまま伝播させ、呼び出し側に再試行判断させる
-					// （以前は全部ArgumentExceptionに丸めていたため、一時障害が恒久not found扱いされる問題があった）
-					HttpWebResponse response = ex.Response as HttpWebResponse;
-					if (response != null && response.StatusCode == HttpStatusCode.NotFound)
-					{
-						throw new ArgumentException("作品情報が見つかりませんでした。作品ID: " + productId, ex);
-					}
-					throw;
+					throw new ArgumentException("作品情報が見つかりませんでした。作品ID: " + productId, ex);
 				}
+				throw;
 			}
 
 			// HTMLから作品情報を抽出する
 			var parser = new HtmlParser();
 			var doc = parser.ParseDocument(html);
+
+			// 年齢認証ページのまま返ってきた場合はFANZA側の仕様変更を疑う（作品不存在と誤判定しないよう専用の例外で伝える）
+			if ((doc.Title ?? string.Empty).Contains("年齢認証"))
+			{
+				throw new InvalidOperationException("FANZAの年齢認証を通過できませんでした（回避方法が無効化された可能性があります）。作品ID: " + productId);
+			}
 
 			// サークル名
 			var circleElement = doc.QuerySelector(".m-circleName a");
